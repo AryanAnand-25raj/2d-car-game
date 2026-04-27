@@ -1,0 +1,306 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>NEON DRIFT - Audio Edition</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <link href="https://fonts.googleapis.com/css2?family=Press+Start+2P&family=Space+Mono:wght@400;700&display=swap" rel="stylesheet">
+    <style>
+        body { margin: 0; background: #050505; color: white; font-family: 'Space Mono', monospace; overflow: hidden; touch-action: none; }
+        .font-pixel { font-family: 'Press Start 2P', cursive; }
+        #game-container { position: relative; width: 100vw; height: 100vh; display: flex; justify-content: center; align-items: center; }
+        canvas { display: block; background: #0a0a0a; border-left: 1px solid rgba(59, 130, 246, 0.3); border-right: 1px solid rgba(59, 130, 246, 0.3); }
+        .crt-overlay { position: fixed; top: 0; left: 0; width: 100%; height: 100%; pointer-events: none; z-index: 100; background: linear-gradient(rgba(18,16,16,0) 50%, rgba(0,0,0,0.1) 50%), linear-gradient(90deg, rgba(255,0,0,0.03), rgba(0,255,0,0.01), rgba(0,0,255,0.03)); background-size: 100% 3px, 3px 100%; opacity: 0.2; }
+        .turbo-glow { filter: drop-shadow(0 0 15px #3b82f6); }
+        .ui-panel { position: absolute; z-index: 50; pointer-events: none; }
+        .btn-glow:hover { box-shadow: 0 0 25px rgba(59, 130, 246, 0.6); transform: translateY(-2px); }
+    </style>
+</head>
+<body>
+
+<div class="crt-overlay"></div>
+
+<div id="game-container">
+    <!-- UI Panels -->
+    <div class="ui-panel top-8 left-8 flex flex-col gap-2">
+        <h1 class="text-2xl font-black italic text-blue-400 tracking-tighter uppercase">Neon Drift</h1>
+        <div class="bg-black/60 border border-purple-500/30 p-4 rounded-xl backdrop-blur-md">
+            <p class="text-[10px] text-purple-400 tracking-widest uppercase">High Score</p>
+            <p id="high-score" class="text-xl font-pixel">0</p>
+        </div>
+    </div>
+
+    <div class="ui-panel top-8 right-8 text-right">
+        <div class="bg-black/60 border border-blue-500/30 p-4 rounded-xl backdrop-blur-md">
+            <p class="text-[10px] text-blue-400 tracking-widest uppercase">Score</p>
+            <p id="current-score" class="text-xl font-pixel">0</p>
+        </div>
+        <div id="turbo-indicator" class="mt-4 px-4 py-1 bg-blue-600/20 border border-blue-500 hidden animate-pulse">
+            <span class="text-xs font-bold text-blue-400 uppercase tracking-widest">TURBO ACTIVE</span>
+        </div>
+    </div>
+
+    <!-- Start Screen -->
+    <div id="start-screen" class="absolute inset-0 z-[60] flex flex-col items-center justify-center bg-black/80 backdrop-blur-sm">
+        <h2 class="text-6xl font-black italic text-white mb-6 uppercase tracking-tighter">Ready?</h2>
+        <button id="start-btn" class="btn-glow px-12 py-4 bg-blue-600 border-2 border-blue-400 font-bold uppercase tracking-widest text-white transition-all pointer-events-auto">
+            Start Engine
+        </button>
+    </div>
+
+    <!-- Game Over Screen -->
+    <div id="game-over-screen" class="absolute inset-0 z-[70] hidden flex flex-col items-center justify-center bg-black/95 backdrop-blur-md">
+        <div class="w-full max-w-md bg-[#0a0a0a] border-2 border-red-500 p-8 text-center rounded-2xl shadow-[0_0_50px_rgba(239,68,68,0.3)]">
+            <h2 class="text-4xl font-black italic text-white mb-6 uppercase tracking-tighter">System Crash</h2>
+            <p id="final-score" class="font-pixel text-red-500 text-2xl mb-8">0</p>
+            <button id="restart-btn" class="w-full py-4 bg-red-600 border-2 border-red-400 font-bold uppercase tracking-widest text-white btn-glow pointer-events-auto">
+                Reboot Drive
+            </button>
+        </div>
+    </div>
+
+    <canvas id="gameCanvas"></canvas>
+</div>
+
+<script>
+    /** AUDIO ENGINE (8-Bit Arcade Sounds) **/
+    const AudioEngine = (() => {
+        let audioCtx = null;
+        let engineOsc = null;
+        let engineGain = null;
+
+        const init = () => {
+            if (!audioCtx) audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+        };
+
+        const playScoreDing = () => {
+            if (!audioCtx) return;
+            const osc = audioCtx.createOscillator();
+            const gain = audioCtx.createGain();
+            osc.type = 'square';
+            osc.frequency.setValueAtTime(1200, audioCtx.currentTime);
+            osc.frequency.exponentialRampToValueAtTime(1800, audioCtx.currentTime + 0.1);
+            gain.gain.setValueAtTime(0.1, audioCtx.currentTime);
+            gain.gain.exponentialRampToValueAtTime(0.01, audioCtx.currentTime + 0.1);
+            osc.connect(gain);
+            gain.connect(audioCtx.destination);
+            osc.start();
+            osc.stop(audioCtx.currentTime + 0.1);
+        };
+
+        const playExplosion = () => {
+            if (!audioCtx) return;
+            const bufferSize = audioCtx.sampleRate * 0.5;
+            const buffer = audioCtx.createBuffer(1, bufferSize, audioCtx.sampleRate);
+            const data = buffer.getChannelData(0);
+            for (let i = 0; i < bufferSize; i++) data[i] = Math.random() * 2 - 1;
+
+            const noise = audioCtx.createBufferSource();
+            noise.buffer = buffer;
+            const filter = audioCtx.createBiquadFilter();
+            filter.type = 'lowpass';
+            filter.frequency.setValueAtTime(1000, audioCtx.currentTime);
+            filter.frequency.exponentialRampToValueAtTime(40, audioCtx.currentTime + 0.5);
+
+            const gain = audioCtx.createGain();
+            gain.gain.setValueAtTime(0.3, audioCtx.currentTime);
+            gain.gain.linearRampToValueAtTime(0, audioCtx.currentTime + 0.5);
+
+            noise.connect(filter);
+            filter.connect(gain);
+            gain.connect(audioCtx.destination);
+            noise.start();
+        };
+
+        const startEngine = () => {
+            if (!audioCtx || engineOsc) return;
+            engineOsc = audioCtx.createOscillator();
+            engineGain = audioCtx.createGain();
+            engineOsc.type = 'triangle';
+            engineOsc.frequency.setValueAtTime(50, audioCtx.currentTime);
+            engineGain.gain.setValueAtTime(0.05, audioCtx.currentTime);
+            engineOsc.connect(engineGain);
+            engineGain.connect(audioCtx.destination);
+            engineOsc.start();
+        };
+
+        const updateEnginePitch = (speed) => {
+            if (!engineOsc) return;
+            engineOsc.frequency.setTargetAtTime(40 + (speed * 10), audioCtx.currentTime, 0.1);
+        };
+
+        const stopEngine = () => {
+            if (engineOsc) {
+                engineOsc.stop();
+                engineOsc = null;
+            }
+        };
+
+        return { init, playScoreDing, playExplosion, startEngine, updateEnginePitch, stopEngine };
+    })();
+
+    /** GAME LOGIC **/
+    const canvas = document.getElementById('gameCanvas');
+    const ctx = canvas.getContext('2d');
+    const startScreen = document.getElementById('start-screen');
+    const gameOverScreen = document.getElementById('game-over-screen');
+    const scoreEl = document.getElementById('current-score');
+    const highScoreEl = document.getElementById('high-score');
+    const finalScoreEl = document.getElementById('final-score');
+    const turboIndicator = document.getElementById('turbo-indicator');
+
+    const LANES = 4;
+    const CAR_WIDTH = 50;
+    const CAR_HEIGHT = 90;
+    let isGameRunning = false;
+    let score = 0;
+    let gameSpeed = 5;
+    let baseSpeed = 5;
+    let isTurbo = false;
+    let turboTimeout = null;
+
+    let player = { lane: 1, x: 0, y: 0, targetX: 0 };
+    let enemies = [];
+    let powerups = [];
+
+    function resize() {
+        canvas.width = Math.min(window.innerWidth * 0.9, 450);
+        canvas.height = window.innerHeight;
+        player.targetX = getLaneX(player.lane);
+        player.x = player.targetX;
+        player.y = canvas.height - 150;
+    }
+
+    function getLaneX(lane) {
+        const lw = canvas.width / LANES;
+        return (lane * lw) + (lw / 2) - (CAR_WIDTH / 2);
+    }
+
+    window.addEventListener('resize', resize);
+    resize();
+
+    window.addEventListener('keydown', (e) => {
+        if (!isGameRunning) return;
+        if ((e.key === 'ArrowLeft' || e.key === 'a') && player.lane > 0) player.lane--;
+        if ((e.key === 'ArrowRight' || e.key === 'd') && player.lane < LANES - 1) player.lane++;
+        player.targetX = getLaneX(player.lane);
+    });
+
+    function spawn() {
+        if (!isGameRunning) return;
+        const lane = Math.floor(Math.random() * LANES);
+        const x = getLaneX(lane);
+        if (Math.random() < 0.15) {
+            powerups.push({ x, y: -100, width: 40, height: 40 });
+        } else {
+            enemies.push({ x, y: -100, width: CAR_WIDTH, height: CAR_HEIGHT });
+        }
+        setTimeout(spawn, Math.max(500, 1500 - (score / 15)));
+    }
+
+    function update() {
+        if (!isGameRunning) return;
+
+        score += isTurbo ? 2 : 1;
+        scoreEl.innerText = score;
+        AudioEngine.updateEnginePitch(gameSpeed);
+
+        // Every 1000 points, play a ding
+        if (score % 500 === 0) AudioEngine.playScoreDing();
+
+        for (let i = enemies.length - 1; i >= 0; i--) {
+            enemies[i].y += gameSpeed;
+            if (enemies[i].y > canvas.height) enemies.splice(i, 1);
+            else if (rectIntersect(player, enemies[i])) {
+                AudioEngine.playExplosion();
+                gameOver();
+            }
+        }
+
+        for (let i = powerups.length - 1; i >= 0; i--) {
+            powerups[i].y += gameSpeed;
+            if (powerups[i].y > canvas.height) powerups.splice(i, 1);
+            else if (rectIntersect(player, powerups[i])) {
+                AudioEngine.playScoreDing();
+                activateTurbo();
+                powerups.splice(i, 1);
+            }
+        }
+
+        render();
+        requestAnimationFrame(update);
+    }
+
+    function rectIntersect(p, e) {
+        return p.x < e.x + e.width && p.x + CAR_WIDTH > e.x && p.y < e.y + e.height && p.y + CAR_HEIGHT > e.y;
+    }
+
+    function activateTurbo() {
+        if (turboTimeout) clearTimeout(turboTimeout);
+        isTurbo = true;
+        gameSpeed = baseSpeed * 2;
+        turboIndicator.classList.remove('hidden');
+        turboTimeout = setTimeout(() => {
+            isTurbo = false;
+            gameSpeed = baseSpeed;
+            turboIndicator.classList.add('hidden');
+        }, 5000);
+    }
+
+    function render() {
+        ctx.clearRect(0, 0, canvas.width, canvas.height);
+        
+        // Grid
+        ctx.strokeStyle = 'rgba(168, 85, 247, 0.1)';
+        const offset = (Date.now() / 20 * gameSpeed) % 50;
+        for(let i=0; i<canvas.height/50+1; i++) {
+            ctx.beginPath(); ctx.moveTo(0, i*50+offset); ctx.lineTo(canvas.width, i*50+offset); ctx.stroke();
+        }
+
+        // Entities
+        enemies.forEach(e => {
+            ctx.fillStyle = '#9333ea';
+            ctx.beginPath(); ctx.roundRect(e.x, e.y, e.width, e.height, 5); ctx.fill();
+        });
+        powerups.forEach(p => {
+            ctx.fillStyle = '#22c55e';
+            ctx.save(); ctx.translate(p.x+20, p.y+20); ctx.rotate(Date.now()/200); ctx.fillRect(-20, -20, 40, 40); ctx.restore();
+        });
+
+        // Player
+        player.x += (player.targetX - player.x) * 0.2;
+        ctx.save();
+        if(isTurbo) { ctx.shadowBlur = 25; ctx.shadowColor = '#3b82f6'; }
+        ctx.fillStyle = '#ff003c';
+        ctx.beginPath(); ctx.roundRect(player.x, player.y, CAR_WIDTH, CAR_HEIGHT, 8); ctx.fill();
+        ctx.restore();
+    }
+
+    function gameOver() {
+        isGameRunning = false;
+        AudioEngine.stopEngine();
+        finalScoreEl.innerText = score;
+        gameOverScreen.classList.remove('hidden');
+        if (score > (localStorage.getItem('neon-drift-high') || 0)) {
+            localStorage.setItem('neon-drift-high', score);
+            highScoreEl.innerText = score;
+        }
+    }
+
+    function start() {
+        AudioEngine.init();
+        AudioEngine.startEngine();
+        score = 0; baseSpeed = 5; gameSpeed = 5; enemies = []; powerups = [];
+        isGameRunning = true;
+        startScreen.classList.add('hidden');
+        gameOverScreen.classList.add('hidden');
+        spawn();
+        update();
+    }
+
+    document.getElementById('start-btn').onclick = start;
+    document.getElementById('restart-btn').onclick = start;
+</script>
+</body>
+</html>
